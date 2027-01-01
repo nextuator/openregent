@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { assembleDocument, splitParts } from "@/lib/assemble";
 import type { PageEvent, PageReport } from "@/lib/page";
-import type { AnalyzeEvent, Audit, CaptureMeta, Content, Direction, TokensResult } from "@/lib/types";
+import { applyTargets, type AnalyzeEvent, type Audit, type CaptureMeta, type Content, type Direction, type Targets, type Ticket, type TokensResult } from "@/lib/types";
 import { AuditView } from "./AuditView";
 import { BeforeAfter } from "./BeforeAfter";
 import { OneSource } from "./OneSource";
@@ -28,6 +28,12 @@ export type Run = {
   tokens?: TokensResult;
   html?: string;
   report?: PageReport;
+  /** Signed by the server; goes back with each step (lib/sign.ts). */
+  ticket?: Ticket;
+  /** The direction as the server sent it, and the target marks the visitor moved since. */
+  signedDirection?: Direction;
+  targets?: Targets;
+  publishKey?: string;
 };
 
 const TABS = ["ba", "pitch", "social", "marks", "audit", "tokens"] as const;
@@ -118,17 +124,21 @@ export function RunView() {
   const [queued, setQueued] = useState(0);
   const [fromCache, setFromCache] = useState(false);
   const started = useRef(false);
+  /** Direction of a saved glow-up as it is on the server. */
+  const savedDirection = useRef<Direction | undefined>(undefined);
 
   const setStep = (i: number, s: StepState) => setSteps((prev) => prev.map((v, j) => (j === i ? s : v)));
   const failActive = () => setSteps((prev) => prev.map((s) => (s === "active" ? "error" : s)));
 
   /** Steps 5–6: tokens and the streamed homepage, for a given direction. Reused by "regenerate with these target marks". */
-  const designPhase = async (r0: Run, direction: Direction, runId: string, update: (p: Partial<Run>) => void, current: () => Run) => {
-    const r = r0;
-    void r;
+  const designPhase = async (direction: Direction, vote: boolean, update: (p: Partial<Run>) => void, current: () => Run) => {
     setStep(4, "active");
-    const tokens = await postJson<TokensResult>("/api/tokens", { direction, audit: current().audit });
-    update({ tokens });
+    const { signedDirection, targets } = current();
+    const { tokens, ticket } = await postJson<{ tokens: TokensResult; ticket: Ticket }>(
+      "/api/tokens",
+      signedDirection ? { ticket: current().ticket, direction: signedDirection, audit: current().audit, targets } : { slug, targets },
+    );
+    update({ tokens, ticket });
     setStep(4, "done");
 
     // 6: homepage (streamed)
@@ -139,7 +149,7 @@ export function RunView() {
     const pres = await fetch("/api/page", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...demoHeaders() },
-      body: JSON.stringify({ tokens, direction, content: current().content!, siteUrl: current().meta?.finalUrl ?? current().url, runId }),
+      body: JSON.stringify({ ticket, tokens, direction: signedDirection ?? savedDirection.current, content: current().content!, targets, vote }),
     });
     if (!pres.ok || !pres.body) {
       const j = await pres.json().catch(() => null);
@@ -171,7 +181,7 @@ export function RunView() {
         setStatus(/^Writing/.test(m) ? tr("st.brief") : /^Designing/.test(m) ? tr("st.first") : /^Critic/.test(m) ? tr("st.critic") : /^Revising/.test(m) ? tr("st.revise") : m);
       }
       else if (e.type === "final") {
-        update({ html: doc(e.css, e.body), report: e.report });
+        update({ html: doc(e.css, e.body), report: e.report, publishKey: e.publishKey });
         setStreamingHtml("");
         setStatus("");
       } else if (e.type === "error") pageError = e.message;
@@ -206,19 +216,17 @@ export function RunView() {
         throw new StepError(j?.error?.message ?? "Couldn't open that site. Check the address, or vote on existing glow-ups.");
       }
       let analyzeError = "";
-      let runId = "";
       await readNdjson<AnalyzeEvent>(res, (e) => {
         if (e.type === "queued") {
           setQueued(e.attempt);
         } else if (e.type === "captured") {
           setQueued(0);
-          runId = e.runId;
           update({ runId: e.runId });
           update({ meta: e.meta, viewport: e.viewport, full: e.full });
           setStep(0, "done");
           setStep(1, "active");
         } else if (e.type === "audit") {
-          update({ audit: e.audit, content: e.content });
+          update({ audit: e.audit, content: e.content, ticket: e.ticket });
           setStep(1, "done");
         } else if (e.type === "error") analyzeError = e.code === "busy" ? tr("queue.busy") : e.message;
       });
@@ -226,12 +234,12 @@ export function RunView() {
 
       // 3–4: direction
       setStep(2, "active");
-      const direction = await postJson<Direction>("/api/direction", { audit: r.audit, content: r.content, viewport: r.viewport });
-      update({ direction });
+      const { direction, ticket } = await postJson<{ direction: Direction; ticket: Ticket }>("/api/direction", { ticket: r.ticket, audit: r.audit, content: r.content, viewport: r.viewport });
+      update({ direction, signedDirection: direction, ticket });
       setStep(2, "done");
       setStep(3, "done");
 
-      await designPhase(r, direction, runId, update, () => r);
+      await designPhase(direction, true, update, () => r);
       saveCache(r);
     } catch (e) {
       failActive();
@@ -241,19 +249,23 @@ export function RunView() {
   }, []);
 
   /** Regenerate tokens + homepage with user-adjusted target marks (no new capture). */
-  const regenerate = async (direction: Direction) => {
+  const regenerate = async (moved: Targets) => {
+    const base = run.signedDirection ?? savedDirection.current;
+    if (!base) return;
+    const targets = { ...run.targets, ...moved };
+    const direction = applyTargets(base, targets);
     setError("");
     setTab("ba");
     setStreamingHtml("");
     setSteps((prev) => prev.map((s, i) => (i < 4 ? "done" : "pending")));
-    let r: Run = { ...run, direction, html: undefined, tokens: undefined, report: undefined };
+    let r: Run = { ...run, direction, targets, html: undefined, tokens: undefined, report: undefined, publishKey: undefined };
     setRun(r);
     const update = (patch: Partial<Run>) => {
       r = { ...r, ...patch };
       setRun(r);
     };
     try {
-      await designPhase(r, direction, "", update, () => r);
+      await designPhase(direction, false, update, () => r);
       if (!slug) saveCache(r);
     } catch (e) {
       failActive();
@@ -269,6 +281,7 @@ export function RunView() {
       fetch(`/runs/${encodeURIComponent(slug)}/run.json`)
         .then((res) => (res.ok ? res.json() : Promise.reject()))
         .then((saved: Run) => {
+          savedDirection.current = saved.direction;
           setRun({ ...saved, viewport: saved.viewport ?? `/runs/${slug}/before.jpg`, full: saved.full ?? `/runs/${slug}/before-full.jpg` });
           setSteps(STEP_LABELS.map(() => "done"));
         })
@@ -364,7 +377,7 @@ export function RunView() {
           </>
         )}
         {tab === "pitch" && (run.direction && run.audit && run.content ? <Pitch direction={run.direction} audit={run.audit} content={run.content} /> : <Waiting what={tr("t.pitch")} />)}
-        {tab === "marks" && (run.direction ? <TargetMarks direction={run.direction} onRegenerate={run.audit && run.content ? (d) => void regenerate(d) : undefined} busy={steps.some((s) => s === "active")} /> : <Waiting what={tr("t.marks")} />)}
+        {tab === "marks" && (run.direction ? <TargetMarks direction={run.direction} onRegenerate={run.audit && run.content && (slug || run.signedDirection) ? (t) => void regenerate(t) : undefined} busy={steps.some((s) => s === "active")} /> : <Waiting what={tr("t.marks")} />)}
         {tab === "audit" && (run.audit && run.content ? <AuditView audit={run.audit} content={run.content} /> : <Waiting what={tr("t.audit")} />)}
         {tab === "tokens" &&
           (run.tokens ? <TokensView result={run.tokens} rawCount={run.audit?.colors.distinct ?? 0} /> : <Waiting what={tr("t.tokens")} />)}

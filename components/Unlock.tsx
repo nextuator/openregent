@@ -70,7 +70,7 @@ export function Unlock({ run, slug }: { run: Run; slug: string | null }) {
   async function publish() {
     setBusy(true);
     try {
-      const r = await fetch("/api/publish", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(slug ? { slug } : { runId: run.runId }) });
+      const r = await fetch("/api/publish", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(slug ? { slug } : { runId: run.runId, key: run.publishKey }) });
       const j = await r.json();
       if (j.url) setLink(new URL(j.url, location.origin).toString());
     } finally {
@@ -90,7 +90,7 @@ export function Unlock({ run, slug }: { run: Run; slug: string | null }) {
               </button>
               <button
                 onClick={() => void publish()}
-                disabled={!hosting || busy || (!slug && !run.runId)}
+                disabled={!hosting || busy || (!slug && !run.publishKey)}
                 title={!hosting ? t("pay.soon") : undefined}
                 className="rounded-control border-[1.5px] border-ink bg-sheet px-4 py-2 font-semibold hover:bg-paper disabled:opacity-50"
               >

@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
-import { AXES, type Direction } from "@/lib/types";
+import { AXES, type Direction, type Targets } from "@/lib/types";
 import { Tick } from "./marks";
 
 /** Target marks, as in the talk: now (hollow square) vs. target (red diamond). Targets are draggable; regenerate with them. */
-export function TargetMarks({ direction, onRegenerate, busy }: { direction: Direction; onRegenerate?: (d: Direction) => void; busy?: boolean }) {
+export function TargetMarks({ direction, onRegenerate, busy }: { direction: Direction; onRegenerate?: (t: Targets) => void; busy?: boolean }) {
   const t = useT();
   const [targets, setTargets] = useState<Record<string, number>>(() => Object.fromEntries(direction.axes.map((a) => [a.id, a.target])));
   useEffect(() => setTargets(Object.fromEntries(direction.axes.map((a) => [a.id, a.target]))), [direction]);
@@ -14,15 +14,7 @@ export function TargetMarks({ direction, onRegenerate, busy }: { direction: Dire
 
   function apply() {
     if (!onRegenerate) return;
-    const axes = direction.axes.map((a) => {
-      const target = targets[a.id];
-      if (target === a.target) return a;
-      const spec = AXES.find((x) => x.id === a.id)!;
-      const toward = target < a.now ? spec.left : spec.right;
-      return { ...a, target, change: `Set by the user to ${target} (was ${a.target}): move clearly toward ${toward}.` };
-    });
-    // A new concept is picked for the new marks.
-    onRegenerate({ ...direction, axes, concept: undefined });
+    onRegenerate(targets as Targets);
   }
 
   return (

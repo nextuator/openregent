@@ -1,6 +1,10 @@
 import { readFile } from "fs/promises";
 import path from "path";
+import { z } from "zod";
 import { proxyImages } from "@/lib/assemble";
+import { guardResponse, readJson, voteBudget } from "@/lib/guard";
+import { llmErrorResponse } from "@/lib/llm";
+import { savedRun } from "@/lib/saved";
 import { hgetallToObject, redis } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -29,13 +33,8 @@ async function savedPool(): Promise<Saved[]> {
 async function load(id: string): Promise<Pair | null> {
   if (id.startsWith("saved:")) {
     const slug = id.slice(6);
-    if (!/^[a-z0-9-]+$/.test(slug)) return null;
-    try {
-      const r = JSON.parse(await readFile(path.join(process.cwd(), "public/runs", slug, "run.json"), "utf8"));
-      return { id, host: new URL(r.meta.finalUrl).hostname, brand: r.direction.brand.name, original: `/runs/${slug}/before-full.jpg`, redesign: stripBanner(r.html), concept: r.direction.concept };
-    } catch {
-      return null;
-    }
+    const r = await savedRun<{ meta: { finalUrl: string }; direction: { brand: { name: string }; concept?: string }; html: string }>(slug);
+    return r && { id, host: new URL(r.meta.finalUrl).hostname, brand: r.direction.brand.name, original: `/runs/${slug}/before-full.jpg`, redesign: stripBanner(r.html), concept: r.direction.concept };
   }
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const [run, cap] = await Promise.all([redis<string | null>(["GET", `run:${id}`]), redis<string | null>(["GET", `cap:${id}`])]);
@@ -50,7 +49,7 @@ async function totals() {
 }
 
 export async function GET(req: Request) {
-  const seen = new Set((new URL(req.url).searchParams.get("seen") ?? "").split(",").filter(Boolean));
+  const seen = new Set((new URL(req.url).searchParams.get("seen") ?? "").slice(0, 10_000).split(",").filter(Boolean));
   const live = await redis<string[]>(["LRANGE", "runs", 0, 199]).catch(() => [] as string[]);
   const ids = [...new Set([...live, ...(await savedPool()).filter((s) => !s.sample).map((s) => `saved:${s.slug}`)])].filter((id) => !seen.has(id));
   for (let tries = 0; tries < 5 && ids.length; tries++) {
@@ -62,19 +61,24 @@ export async function GET(req: Request) {
   return Response.json({ pair: null, totals: await totals() }, { headers: { "Cache-Control": "no-store" } });
 }
 
+const Body = z.strictObject({ id: z.string().max(100), pick: z.enum(["original", "redesign"]) });
+
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => null)) as { id?: string; pick?: string } | null;
-  const pair = body?.id ? await load(body.id) : null;
-  if (!body?.id || (body.pick !== "original" && body.pick !== "redesign") || !pair) {
-    return Response.json({ error: { code: "bad_request", message: "Unknown pair" } }, { status: 400 });
+  try {
+    const body = await readJson(req, Body, 1000);
+    const pair = await load(body.id);
+    if (!pair) return Response.json({ error: { code: "bad_request", message: "Unknown pair" } }, { status: 400 });
+    await voteBudget(req, body.id);
+    // Training signal for the concept bandit: did this art direction beat the real site?
+    if (pair.concept) {
+      await redis(["HINCRBY", "bandit", `${pair.concept}:n`, 1]);
+      if (body.pick === "redesign") await redis(["HINCRBY", "bandit", `${pair.concept}:w`, 1]);
+    }
+    await redis(["HINCRBY", `votes:${body.id}`, body.pick, 1]);
+    await redis(["HINCRBY", "votes:all", body.pick, 1]);
+    const mine = hgetallToObject(await redis<string[]>(["HGETALL", `votes:${body.id}`]));
+    return Response.json({ pair: { original: mine.original ?? 0, redesign: mine.redesign ?? 0 }, totals: await totals() }, { headers: { "Cache-Control": "no-store" } });
+  } catch (e) {
+    return guardResponse(e) ?? llmErrorResponse(e);
   }
-  // Training signal for the concept bandit: did this art direction beat the real site?
-  if (pair.concept) {
-    await redis(["HINCRBY", "bandit", `${pair.concept}:n`, 1]);
-    if (body.pick === "redesign") await redis(["HINCRBY", "bandit", `${pair.concept}:w`, 1]);
-  }
-  await redis(["HINCRBY", `votes:${body.id}`, body.pick, 1]);
-  await redis(["HINCRBY", "votes:all", body.pick, 1]);
-  const mine = hgetallToObject(await redis<string[]>(["HGETALL", `votes:${body.id}`]));
-  return Response.json({ pair: { original: mine.original ?? 0, redesign: mine.redesign ?? 0 }, totals: await totals() });
 }

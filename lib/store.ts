@@ -35,6 +35,15 @@ function memCmd([op, ...a]: Cmd): unknown {
       mem.set(k, String(n));
       return n;
     }
+    case "DECR": {
+      const n = Number(live(k) ?? 0) - 1;
+      mem.set(k, String(n));
+      return n;
+    }
+    case "LTRIM": {
+      mem.set(k, ((live(k) as string[]) ?? []).slice(Number(a[1]), Number(a[2]) + 1));
+      return "OK";
+    }
     case "EXPIRE":
       expiry.set(k, Date.now() + Number(a[1]) * 1000);
       return 1;
@@ -84,7 +93,7 @@ export async function redis<T = unknown>(cmd: Cmd): Promise<T> {
 }
 
 export function hgetallToObject(arr: string[] | null): Record<string, number> {
-  const o: Record<string, number> = {};
+  const o: Record<string, number> = Object.create(null);
   for (let i = 0; arr && i < arr.length; i += 2) o[arr[i]] = Number(arr[i + 1]);
   return o;
 }
