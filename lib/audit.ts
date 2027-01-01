@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import { converter, differenceCiede2000, formatHex, parse } from "culori";
+import { CaptureError } from "./gaffa";
 import { measureImages } from "./images";
 import { safeFetch } from "./net";
 import type { Audit, ColorCluster, Content, Counted, HealthCheck } from "./types";
@@ -28,11 +29,13 @@ function abs(href: string | undefined, base: string): string | null {
 async function fetchText(url: string, maxBytes = CSS_BYTE_LIMIT): Promise<{ ok: boolean; text: string; status: number }> {
   try {
     const r = await safeFetch(url, {
-      signal: AbortSignal.timeout(TIMEOUT),
+      timeoutMs: TIMEOUT,
+      maxBytes,
+      truncate: true,
       headers: { "user-agent": "Mozilla/5.0 (compatible; GlowupAudit/1.0)" },
     });
     if (!r.ok) return { ok: false, text: "", status: r.status };
-    const text = (await r.text()).slice(0, maxBytes);
+    const text = await r.text();
     return { ok: true, text, status: r.status };
   } catch {
     return { ok: false, text: "", status: 0 };
@@ -45,25 +48,78 @@ function tally<T>(items: T[]): Counted<T>[] {
   return [...m.entries()].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count);
 }
 
-function parseDecls(css: string, fallbackSelector = ""): Decl[] {
-  const out: Decl[] = [];
-  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  const pushBlock = (selector: string, body: string) => {
-    for (const m of body.matchAll(/([-a-zA-Z]+)\s*:\s*([^;]+)/g)) {
-      out.push({ selector: selector.trim(), prop: m[1].toLowerCase(), value: m[2].trim() });
+/* These scanners walk the text once. The regexes they replace took quadratic time on text a visited page controls. */
+
+function stripComments(css: string): string {
+  let out = "";
+  for (let i = 0; ; ) {
+    const s = css.indexOf("/*", i);
+    const e = s < 0 ? -1 : css.indexOf("*/", s + 2);
+    if (e < 0) return out + css.slice(i);
+    out += css.slice(i, s);
+    i = e + 2;
+  }
+}
+
+const isIdent = (c: number) => c === 45 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+
+/** "prop: value; …" → declarations. The property is the letters right before the first colon that has any. */
+function pushBlock(out: Decl[], selector: string, body: string) {
+  for (const piece of body.split(";")) {
+    for (let colon = piece.indexOf(":"); colon >= 0; colon = piece.indexOf(":", colon + 1)) {
+      let end = colon;
+      while (end > 0 && /\s/.test(piece[end - 1])) end--;
+      let start = end;
+      while (start > 0 && isIdent(piece.charCodeAt(start - 1))) start--;
+      if (start === end || colon + 1 >= piece.length) continue;
+      out.push({ selector: selector.trim(), prop: piece.slice(start, end).toLowerCase(), value: piece.slice(colon + 1).trim() });
+      break;
     }
-  };
+  }
+}
+
+export function parseDecls(css: string, fallbackSelector = ""): Decl[] {
+  const out: Decl[] = [];
+  const clean = stripComments(css);
   if (!clean.includes("{")) {
-    pushBlock(fallbackSelector, clean);
+    pushBlock(out, fallbackSelector, clean);
     return out;
   }
-  for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) pushBlock(m[1], m[2]);
+  let from = 0;
+  let selector: string | null = null;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (c !== "{" && c !== "}") continue;
+    const text = clean.slice(from, i);
+    if (c === "{") selector = text;
+    else {
+      if (selector) pushBlock(out, selector, text);
+      selector = null;
+    }
+    from = i + 1;
+  }
   return out;
 }
 
-const COLOR_RE = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?)\([^)]*\)/g;
+const VOID_OR_IMPLIED = new Set("area base br col embed hr img input link meta source track wbr p li dt dd option optgroup tr td th thead tbody tfoot colgroup rb rt rtc rp".split(" "));
+const MAX_HTML = 5 * 1024 * 1024;
+const MAX_DEPTH = 400;
+
+/** The HTML parser slows down badly on absurdly nested pages (open domutils advisories), so those never reach it. */
+export function assertParsable(html: string) {
+  let depth = 0;
+  for (const m of html.matchAll(/<(\/?)([a-z][a-z0-9-]{0,30})/gi)) {
+    if (VOID_OR_IMPLIED.has(m[2].toLowerCase())) continue;
+    depth = m[1] ? Math.max(0, depth - 1) : depth + 1;
+    if (depth > MAX_DEPTH) throw new CaptureError("The page is nested too deeply to measure");
+  }
+  if (html.length > MAX_HTML) throw new CaptureError("The page is too large to measure");
+}
+
+const COLOR_RE = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})\b|\b(?:rgba?|hsla?)\([^)]{0,120}\)/g;
 
 function toPx(raw: string): number | null {
+  if (raw.length > 40) return null;
   const m = raw.trim().match(/^(-?\d*\.?\d+)(px|rem|em|pt)$/i);
   if (!m) return null;
   const n = parseFloat(m[1]);
@@ -82,7 +138,7 @@ function firstFamily(value: string): string | null {
   const v = value.replace(/!important/i, "").trim();
   if (/^(var\(|inherit|initial|unset|revert)/i.test(v)) return null;
   const first = v.split(",")[0].trim().replace(/^['"]|['"]$/g, "").trim();
-  return first || null;
+  return first.slice(0, 80) || null;
 }
 
 function cleanText(s: string): string {
@@ -108,7 +164,8 @@ function clusterColors(raws: string[]): { literals: number; distinct: number; cl
   const de = differenceCiede2000();
   const sorted = [...byHex.entries()].sort((a, b) => b[1].count - a[1].count);
   const clusters: ColorCluster[] = [];
-  for (const [hex, e] of sorted) {
+  // Comparing every colour with every cluster: bounded, pages have tens of colours, not thousands.
+  for (const [hex, e] of sorted.slice(0, 2000)) {
     const hit = clusters.find((c) => de(c.hex, hex) < 4);
     if (hit) {
       hit.count += e.count;
@@ -186,6 +243,14 @@ export function visibleChars(md: string): number {
   return markdownLines(md).join(" ").length;
 }
 
+function decoded(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 function extractContent($: cheerio.CheerioAPI, base: string, markdown: string): Content {
   const nav = [
     ...new Set(
@@ -203,13 +268,13 @@ function extractContent($: cheerio.CheerioAPI, base: string, markdown: string): 
     const srcset = $el.attr("srcset") || $el.attr("data-srcset");
     const fromSet = srcset?.split(",").map((s) => s.trim().split(/\s+/)[0]).pop();
     const src = abs($el.attr("data-src") || $el.attr("src") || fromSet, base);
-    if (!src || !/^https?:/i.test(src) || seen.has(src)) return;
+    if (!src || src.length > 2048 || !/^https?:/i.test(src) || seen.has(src)) return;
     const w = parseInt($el.attr("width") ?? "", 10);
     const h = parseInt($el.attr("height") ?? "", 10);
     if ((w && w < 40) || (h && h < 40)) return;
     if (/icon|pixel|tracking|spacer|blank\.gif|facebook\.com\/tr|\.svg(\?|$)|emoji/i.test(src)) return;
     seen.add(src);
-    images.push({ src, alt: cleanText($el.attr("alt") ?? "") });
+    images.push({ src, alt: cleanText($el.attr("alt") ?? "").slice(0, 200) });
   });
 
   let logoUrl: string | null = null;
@@ -226,10 +291,10 @@ function extractContent($: cheerio.CheerioAPI, base: string, markdown: string): 
   const phones = new Set<string>();
   const emails = new Set<string>();
   $("a[href^='tel:']").each((_, a) => {
-    phones.add(cleanText($(a).text()) || decodeURIComponent($(a).attr("href")!.slice(4)));
+    phones.add((cleanText($(a).text()) || decoded($(a).attr("href")!.slice(4))).slice(0, 40));
   });
   $("a[href^='mailto:']").each((_, a) => {
-    emails.add(decodeURIComponent($(a).attr("href")!.slice(7).split("?")[0]));
+    emails.add(decoded($(a).attr("href")!.slice(7).split("?")[0]).slice(0, 120));
   });
 
   const lines = markdownLines(markdown);
@@ -252,7 +317,7 @@ function extractContent($: cheerio.CheerioAPI, base: string, markdown: string): 
   const social: Content["social"] = [];
   $("a[href]").each((_, a) => {
     const href = abs($(a).attr("href"), base);
-    if (!href) return;
+    if (!href || href.length > 500) return;
     for (const [network, re] of SOCIAL) {
       if (re.test(new URL(href).hostname) && !social.some((s) => s.network === network)) {
         social.push({ network, url: href });
@@ -261,13 +326,13 @@ function extractContent($: cheerio.CheerioAPI, base: string, markdown: string): 
   });
 
   return {
-    title: cleanText($("title").first().text()),
-    description: cleanText($('meta[name="description"]').attr("content") ?? ""),
-    h1s: $("h1").map((_, h) => cleanText($(h).text())).get().filter(Boolean),
-    lang: $("html").attr("lang") ?? "",
+    title: cleanText($("title").first().text()).slice(0, 300),
+    description: cleanText($('meta[name="description"]').attr("content") ?? "").slice(0, 600),
+    h1s: $("h1").map((_, h) => cleanText($(h).text()).slice(0, 200)).get().filter(Boolean).slice(0, 10),
+    lang: ($("html").attr("lang") ?? "").slice(0, 35),
     nav,
     images: images.slice(0, 20),
-    logoUrl,
+    logoUrl: logoUrl && logoUrl.length <= 2048 ? logoUrl : null,
     contact: {
       phones: [...phones].slice(0, 4),
       emails: [...emails].slice(0, 4),
@@ -285,8 +350,8 @@ async function healthChecks($: cheerio.CheerioAPI, finalUrl: string, content: Co
   const origin = new URL(finalUrl).origin;
   const [robots, sitemap] = await Promise.all([
     fetchText(`${origin}/robots.txt`, 200_000),
-    safeFetch(`${origin}/sitemap.xml`, { signal: AbortSignal.timeout(TIMEOUT) })
-      .then(async (r) => ({ ok: r.ok && /<(urlset|sitemapindex)/i.test((await r.text()).slice(0, 5000)), status: r.status }))
+    safeFetch(`${origin}/sitemap.xml`, { timeoutMs: TIMEOUT, maxBytes: 5000, truncate: true })
+      .then(async (r) => ({ ok: r.ok && /<(urlset|sitemapindex)/i.test(await r.text()), status: r.status }))
       .catch(() => ({ ok: false, status: 0 })),
   ]);
 
@@ -308,7 +373,7 @@ async function healthChecks($: cheerio.CheerioAPI, finalUrl: string, content: Co
   const imgs = $("img");
   const withAlt = imgs.filter((_, el) => !!$(el).attr("alt")?.trim()).length;
   const altPct = imgs.length ? Math.round((withAlt / imgs.length) * 100) : 100;
-  const h1 = content.h1s.length;
+  const h1 = $("h1").filter((_, h) => !!cleanText($(h).text())).length;
   const titleLen = content.title.length;
 
   return [
@@ -355,6 +420,7 @@ function googleFontFamilies(href: string): string[] {
 
 export async function audit(input: AuditInput): Promise<{ audit: Audit; content: Content }> {
   const { html, finalUrl, markdown, pageHeight } = input;
+  assertParsable(html);
   const $ = cheerio.load(html);
 
   // 1. CSS sources
@@ -404,7 +470,7 @@ export async function audit(input: AuditInput): Promise<{ audit: Audit; content:
         break;
       }
       case "font": {
-        const m = v.match(/(\d*\.?\d+(?:px|rem|em|pt))(?:\s*\/\s*\S+)?\s+(.+)$/i);
+        const m = v.slice(0, 300).match(/(\d*\.?\d+(?:px|rem|em|pt))(?:\s*\/\s*\S+)?\s+(.+)$/i);
         if (m) {
           const px = toPx(m[1]);
           if (px) sizes.push({ px, selector: d.selector });

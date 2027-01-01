@@ -11,6 +11,7 @@ export type AlertKind =
   | "anthropic_error"
   | "gaffa_error"
   | "soft_cap"
+  | "day_limit"
   | "server_error";
 
 export async function notify(kind: AlertKind, message: string, priority: "high" | "default" = "default") {

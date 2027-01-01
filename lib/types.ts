@@ -72,9 +72,21 @@ export type Content = {
 
 /* ---------- Analyze stream events ---------- */
 
+/** Signed by the server (lib/sign.ts): proves that the results the browser sends back are the server's own. */
+export const TICKET_PARTS = ["audit", "content", "viewport", "direction", "tokens"] as const;
+export type TicketPart = (typeof TICKET_PARTS)[number];
+export const TicketSchema = z.strictObject({
+  runId: z.string().regex(/^([0-9a-f-]{36})?$/),
+  siteUrl: z.string().max(2048),
+  parts: z.partialRecord(z.enum(TICKET_PARTS), z.string().max(64)),
+  exp: z.number().int(),
+  sig: z.string().max(64),
+});
+export type Ticket = z.infer<typeof TicketSchema>;
+
 export type AnalyzeEvent =
   | { type: "captured"; runId: string; meta: CaptureMeta; viewport: string; full: string }
-  | { type: "audit"; audit: Audit; content: Content }
+  | { type: "audit"; audit: Audit; content: Content; ticket: Ticket }
   | { type: "queued"; attempt: number }
   | { type: "error"; code: string; message: string };
 
@@ -134,6 +146,23 @@ export const DirectionSchema = z.object({
   concept: z.string().optional(),
 });
 export type Direction = z.infer<typeof DirectionSchema>;
+
+/** Target marks the visitor moved: only numbers travel, the sentences are written here. */
+export const TargetsSchema = z.partialRecord(z.enum(AXES.map((a) => a.id) as [AxisId, ...AxisId[]]), z.number().int().min(0).max(100));
+export type Targets = z.infer<typeof TargetsSchema>;
+
+export function applyTargets(d: Direction, targets: Targets = {}): Direction {
+  let changed = false;
+  const axes = d.axes.map((a) => {
+    const target = targets[a.id];
+    if (target === undefined || target === a.target) return a;
+    changed = true;
+    const spec = AXES.find((x) => x.id === a.id)!;
+    return { ...a, target, change: `Set by the user to ${target} (was ${a.target}): move clearly toward ${target < a.now ? spec.left : spec.right}.` };
+  });
+  // A new concept is picked for the new marks.
+  return changed ? { ...d, axes, concept: undefined } : d;
+}
 
 /* ---------- Tokens ---------- */
 

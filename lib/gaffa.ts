@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { MAX_PIXELS } from "./images";
 import { isPublicHttpUrl } from "./net";
 import type { Capture } from "./types";
 
@@ -36,6 +37,8 @@ export function normalizeUrl(input: string): string {
   if (!isPublicHttpUrl(u.toString())) throw new CaptureError("That doesn't look like a public website.");
   return u.toString();
 }
+
+export const redactKeys = (s: string) => s.replace(/([?&](?:key|api_?key|token|access_token|signature|sig|client_secret)=)[^&\s"'()<>]{8,}/gi, "$1REMOVED");
 
 async function download(url: string): Promise<Buffer> {
   // Only ever download Gaffa result files.
@@ -114,21 +117,22 @@ export async function capture(rawUrl: string, onQueue?: (attempt: number) => voi
     download(out("capture_screenshot", 1)),
     download(out("capture_dom")).then((b) => b.toString("utf8")),
   ]);
-  const markdown = out("generate_markdown");
+  // Pages embed their own API keys in image URLs (map tiles): don't keep, publish or send them on.
+  const markdown = redactKeys(out("generate_markdown"));
 
-  const fullMeta = await sharp(fullRaw).metadata();
+  const fullMeta = await sharp(fullRaw, { limitInputPixels: MAX_PIXELS * 2 }).metadata();
   const srcWidth = fullMeta.width ?? WIDTH;
   const srcHeight = fullMeta.height ?? 0;
   // Gaffa renders at device scale 1, so screenshot px are CSS px.
   const pageHeight = srcHeight;
 
-  const viewportJpeg = await sharp(viewRaw)
+  const viewportJpeg = await sharp(viewRaw, { limitInputPixels: MAX_PIXELS })
     .resize({ width: WIDTH })
     .jpeg({ quality: 75, mozjpeg: true })
     .toBuffer();
 
   const scaledHeight = Math.round((srcHeight * WIDTH) / srcWidth);
-  let full = sharp(fullRaw).resize({ width: WIDTH });
+  let full = sharp(fullRaw, { limitInputPixels: MAX_PIXELS * 2 }).resize({ width: WIDTH });
   if (scaledHeight > MAX_FULL_HEIGHT) {
     full = sharp(await full.toBuffer()).extract({ left: 0, top: 0, width: WIDTH, height: MAX_FULL_HEIGHT });
   }

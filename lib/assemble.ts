@@ -6,6 +6,9 @@ export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
+/** CSS goes into a <style> element: an escaped slash means the same in CSS, and the element can't be closed early. */
+export const styleSafe = (css: string) => css.replace(/<\//g, "<\\/").replace(/<!--/g, "");
+
 /** Splits LLM output into its <style> block and its body markup (tolerates partial output). */
 export function splitParts(raw: string): { css: string; body: string } {
   const s = raw.indexOf("<style");
@@ -37,19 +40,20 @@ export function assembleDocument(opts: { lang: string; brand: string; tokensCss:
 <html lang="${escapeHtml(opts.lang || "en")}">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>${brand}: concept redesign</title>
 <base target="_blank">
-<link rel="stylesheet" href="${escapeHtml(opts.fontsHref)}">
+<link rel="stylesheet" href="${opts.fontsHref.startsWith("https://fonts.googleapis.com/") ? escapeHtml(opts.fontsHref) : ""}">
 <style>
 :root{
-${opts.tokensCss}
+${styleSafe(opts.tokensCss)}
 }
 ${RESET}
 </style>
 <style>
-${opts.css}
+${styleSafe(opts.css)}
 </style>
 </head>
 <body>

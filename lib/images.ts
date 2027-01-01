@@ -5,16 +5,18 @@ import { safeFetch } from "./net";
 
 export type ImageSize = { w: number; h: number };
 
+/** Largest image we decode: about 200 MB of pixels. Small files can claim far more (image bombs). */
+export const MAX_PIXELS = 50_000_000;
+
 export async function measureImages(srcs: string[], limit = 14): Promise<Record<string, ImageSize>> {
-  const out: Record<string, ImageSize> = {};
+  const out: Record<string, ImageSize> = Object.create(null);
   await Promise.all(
     srcs.slice(0, limit).map(async (src) => {
       try {
-        const r = await safeFetch(src, { signal: AbortSignal.timeout(5000), headers: { "user-agent": "Mozilla/5.0 (compatible; GlowupAudit/1.0)" } });
+        const r = await safeFetch(src, { maxBytes: 10 * 1024 * 1024, headers: { "user-agent": "Mozilla/5.0 (compatible; GlowupAudit/1.0)" } });
         if (!r.ok) return;
         const buf = Buffer.from(await r.arrayBuffer());
-        if (buf.length > 15 * 1024 * 1024) return;
-        const m = await sharp(buf).metadata();
+        const m = await sharp(buf, { limitInputPixels: MAX_PIXELS }).metadata();
         if (m.width && m.height) out[src] = { w: m.width, h: m.height };
       } catch {
         /* unknown size: leave it out */
