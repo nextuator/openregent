@@ -162,13 +162,19 @@ export async function completeJson<S extends z.ZodTypeAny>(schema: S, o: Complet
     });
     try {
       return schema.parse(extractJson(retry));
-    } catch (err2) {
-      throw new LlmError("bad_output", `The design model returned invalid JSON: ${(err2 as Error).message.slice(0, 200)}`);
+    } catch {
+      throw new LlmError("bad_output", "The design model's answer couldn't be used. Try again in a moment.");
     }
   }
 }
 
 /* ---------- local Claude Code CLI (no key, not on Vercel) ---------- */
+
+/** The CLI needs a home and a path, not this app's keys. */
+function cliEnv(): NodeJS.ProcessEnv {
+  const keep = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TERM", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CLAUDE_CONFIG_DIR", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY"];
+  return Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])) as NodeJS.ProcessEnv;
+}
 
 async function completeCli(o: CompleteOpts): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "glowup-"));
@@ -179,9 +185,11 @@ async function completeCli(o: CompleteOpts): Promise<string> {
       await writeFile(file, Buffer.from(o.image.base64, "base64"));
       prompt = `First read the screenshot at ${file} with the Read tool.\n\n${prompt}`;
     }
-    const args = ["-p", "--output-format", "json", "--model", CLI_ALIAS[o.tier], "--tools", "Read", "--allowed-tools", "Read", "--system-prompt", o.system];
+    // The prompt holds a stranger's page text: no tools at all, or only reading this call's own folder.
+    const tools = o.image ? ["--tools", "Read", "--allowed-tools", `Read(/${dir}/**)`] : ["--tools", ""];
+    const args = ["-p", "--output-format", "json", "--model", CLI_ALIAS[o.tier], ...tools, "--permission-mode", "dontAsk", "--strict-mcp-config", "--system-prompt", o.system];
     const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn("claude", args, { cwd: dir, env: { ...process.env } });
+      const child = spawn("claude", args, { cwd: dir, env: cliEnv() });
       let out = "";
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
