@@ -25,6 +25,7 @@ Around it:
 - Generated pages use only the business's own text, images and facts. No invented prices, reviews or awards. Sensitive personal news (deaths, illness) is left out.
 - Every generated page carries a "Concept redesign by Glowup. Not affiliated with …" banner and `noindex`, and is only rendered inside the app (sandboxed `srcdoc` iframe, no scripts). It never gets its own URL.
 - Browsing is read-only: navigate, wait, scroll and capture.
+- Every step's result is signed by the server, so paid steps and published pages accept only the server's own data. See [docs/SECURITY.md](docs/SECURITY.md).
 - Limits: 3 live glow-ups per IP per day and at most 3 per website. Failed runs don't count.
 
 ## Run it locally
@@ -33,7 +34,7 @@ Everything comes from the Nix flake, so no global installs are needed:
 
 ```sh
 nix develop            # Node 24, git, GitHub CLI, Vercel CLI
-npm install
+npm ci
 cp .env.local.example .env.local   # add GAFFA_API_KEY and ANTHROPIC_API_KEY
 npm run dev
 ```
@@ -47,6 +48,7 @@ Environment variables (see `.env.local.example`):
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | optional | Shared limits, votes and learning. Upstash's free plan is enough; without it an in-memory store is used |
 | `NOTIFY_URL` | optional | ntfy.sh topic, Discord or Slack webhook for billing, quota and server alerts |
 | `RUNS_PER_IP_PER_DAY`, `RUNS_PER_SITE` | optional | Limits (default 3 and 3) |
+| `RUNS_PER_DAY` | optional | Redesigns per day for all visitors together (default 300) |
 | `DEMO_KEY` | optional | If set, the APIs require the header `x-demo-key` |
 
 Precompute saved glow-ups (used on the home page and in the vote):
@@ -54,6 +56,12 @@ Precompute saved glow-ups (used on the home page and in the vote):
 ```sh
 npm run prerun -- https://example-shop.ch                   # capture + full pipeline
 npm run prerun -- --reuse --concepts=swiss https://…        # redo tokens + page only
+```
+
+## Check
+
+```sh
+npm run typecheck && npm test   # no network, no keys
 ```
 
 ## Deploy
