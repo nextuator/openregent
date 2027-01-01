@@ -52,10 +52,12 @@ export async function POST(req: Request) {
           closed = true;
         }
       };
+      let billed = false;
       try {
         const stats = parseStats(hgetallToObject(await redis<string[]>(["HGETALL", "bandit"]).catch(() => [] as string[])));
         for await (const ev of page(tokens, direction, content, siteUrl, stats)) {
           if (ev.type !== "final") {
+            if (ev.type === "status" && ev.billed) billed = true;
             send(ev);
             continue;
           }
@@ -63,7 +65,7 @@ export async function POST(req: Request) {
           send(saved ? { ...ev, publishKey: publishKey(runId) } : ev);
         }
       } catch (e) {
-        await refund();
+        if (!billed && !(e instanceof LlmError && e.code === "refusal")) await refund();
         if (e instanceof LlmError || e instanceof LlmUnavailableError) {
           send({ type: "error", code: e.code, message: e.message });
         } else {

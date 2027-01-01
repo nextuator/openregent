@@ -84,7 +84,7 @@ export async function redis<T = unknown>(cmd: Cmd): Promise<T> {
       cache: "no-store",
     });
     const j = (await r.json()) as { result?: T; error?: string };
-    if (!r.ok || j.error) throw new Error(j.error ?? `HTTP ${r.status}`);
+    if (!r.ok || j.error || j.result === undefined) throw new Error(j.error ?? `HTTP ${r.status}`);
     return j.result as T;
   } catch (e) {
     void notify("server_error", `Redis ${String(cmd[0])} failed: ${e instanceof Error ? e.message.slice(0, 120) : "unknown"}`);

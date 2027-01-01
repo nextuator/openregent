@@ -26,7 +26,7 @@ Around it:
 - Every generated page carries a "Concept redesign by Glowup. Not affiliated with …" banner and `noindex`, and is only rendered inside the app (sandboxed `srcdoc` iframe, no scripts). It never gets its own URL.
 - Browsing is read-only: navigate, wait, scroll and capture.
 - Every step's result is signed by the server, so paid steps and published pages accept only the server's own data. See [docs/SECURITY.md](docs/SECURITY.md).
-- Limits: 3 live glow-ups per IP per day and at most 3 per website. Failed runs don't count.
+- Limits: 3 live glow-ups per IP per day and at most 3 per website. A run that fails after the model has answered counts too.
 
 ## Run it locally
 

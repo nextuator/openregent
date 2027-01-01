@@ -341,7 +341,6 @@ export function RunView() {
         <section role="alert" className="mt-8 max-w-2xl rounded-frame border border-rule bg-sheet p-6 sm:p-8">
           <h2 className="display text-xl">{tr("err.title")}</h2>
           <p className="mt-2 text-lg text-graphite">{error}</p>
-          <p className="mt-1 text-sm text-graphite">{tr("err.free")}</p>
           <div className="mt-5 flex flex-wrap gap-3">
             <Link href="/" className="rounded-control border-[1.5px] border-ink bg-ink px-5 py-2.5 font-semibold text-sheet hover:bg-graphite">
               {tr("err.try")}

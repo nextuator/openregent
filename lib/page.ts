@@ -346,7 +346,7 @@ export function sanitizeBody(body: string, allowedImages: Set<string>, hosts?: S
 export type PageEvent =
   | { type: "delta"; text: string }
   | { type: "restart" }
-  | { type: "status"; message: string }
+  | { type: "status"; message: string; /** The model has answered: from here on the run costs money. */ billed?: true }
   | { type: "final"; css: string; body: string; report: PageReport; publishKey?: string }
   | { type: "error"; code: string; message: string };
 
@@ -447,7 +447,7 @@ export async function* page(t: TokensResult, d: Direction, c: Content, siteUrl: 
   const brief = (await complete({ system: BRIEF_SYSTEM, prompt: briefPrompt(t, d, c, stats ? statsSummary(stats) : ""), tier: "smart", maxTokens: 2500, effort: "low" })).trim();
 
   // 2. First design, streamed
-  yield { type: "status", message: "Designing the first version." };
+  yield { type: "status", message: "Designing the first version.", billed: true };
   let raw = "";
   for await (const chunk of completeStream({ system: SYSTEM, prompt: buildPrompt(t, d, c, siteUrl, undefined, brief), tier: "smart", maxTokens: 16000 })) {
     raw += chunk;

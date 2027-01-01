@@ -6,7 +6,7 @@ import sharp from "sharp";
 
 export const db = new Map<string, unknown>();
 export const calls = { llm: 0, gaffa: 0, prompts: [] as string[] };
-export const faults = { redis: false, gaffa: false, llm: false };
+export const faults = { redis: false, redisEmpty: false, gaffa: false, llm: false };
 export const saved = JSON.parse(readFileSync("public/runs/fahrschule-basel-ch/run.json", "utf8"));
 /** What the "design model" answers; tests replace it with hostile pages. */
 export const model = { page: `<style>h1{color:var(--color-text);font-size:clamp(1rem,2vw,3rem)}</style><header><h1>Hi</h1></header><footer>x</footer>` };
@@ -50,6 +50,7 @@ const shot = sharp({ create: { width: 1440, height: 900, channels: 3, background
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   const url = String((input as Request)?.url ?? input);
   const body = init?.body ? JSON.parse(String(init.body)) : null;
+  if (url.startsWith("http://redis.test") && faults.redisEmpty) return Response.json({});
   if (url.startsWith("http://redis.test")) return faults.redis ? Response.json({ error: "down" }, { status: 500 }) : Response.json({ result: redisFake(body.map(String)) });
   if (url.includes("api.anthropic.com")) {
     calls.llm++;
@@ -75,5 +76,5 @@ export const lines = async (r: Response) => (await r.text()).trim().split("\n").
 export function reset() {
   db.clear();
   Object.assign(calls, { llm: 0, gaffa: 0, prompts: [] });
-  Object.assign(faults, { redis: false, gaffa: false, llm: false });
+  Object.assign(faults, { redis: false, redisEmpty: false, gaffa: false, llm: false });
 }

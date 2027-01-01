@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 import { calls, db, faults, lines, model, post, reset, saved } from "./fakes";
@@ -97,6 +98,48 @@ test("failed captures are counted, a failed redesign gives the run back", async 
   assert.equal(last.type, "error");
   assert.doesNotMatch(JSON.stringify(last), /upstream detail/);
   assert.equal((await (await (await route("limits")).GET(new Request("http://x/?url=shop.example", { headers: r.h }))).json()).ipUsed, 0);
+});
+
+test("a redesign that fails after the model has answered keeps its slot", async () => {
+  const r = await upToTokens();
+  model.page = "";
+  const codes = [];
+  for (let i = 0; i < 5; i++) { const x = await makePage(r.body, r.h); codes.push(x.status); await x.text(); }
+  assert.deepEqual(codes, [200, 200, 200, 429, 429]);
+});
+
+test("captures and small model calls stop at the limit for everybody", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const r = await upToTokens();
+  db.set(`all-capture:${day}`, "1199").set(`all-llm:${day}`, "2399");
+  Object.assign(calls, { llm: 0, gaffa: 0 });
+  const go = async (name: string, b: unknown, ip: string) => { const x = await (await route(name)).POST(post(b, { "x-forwarded-for": ip })); await x.text(); return x.status; };
+  assert.deepEqual([await go("analyze", { url: "https://a.example" }, "1.1.1.1"), await go("analyze", { url: "https://b.example" }, "1.1.1.2")], [200, 429]);
+  assert.deepEqual([await go("tokens", { slug: "fahrschule-basel-ch" }, "1.1.1.1"), await go("tokens", { slug: "fahrschule-basel-ch" }, "1.1.1.2")], [200, 429]);
+  assert.equal(await go("direction", { ticket: r.au.ticket, audit: r.au.audit, content: r.au.content, viewport: r.cap.viewport }, "1.1.1.3"), 429);
+  assert.equal(await go("page", r.body, "1.1.1.4"), 429);
+  assert.deepEqual([calls.gaffa, calls.llm], [1, 1]);
+});
+
+test("a store that answers without a result refuses paid work", async () => {
+  const r = await upToTokens();
+  Object.assign(calls, { llm: 0, gaffa: 0 });
+  faults.redisEmpty = true;
+  for (const [name, b] of [["analyze", { url: "https://shop.example" }], ["tokens", { slug: "fahrschule-basel-ch" }], ["page", r.body]] as const)
+    assert.equal((await (await route(name)).POST(post(b))).status, 503, name);
+  assert.equal(calls.llm + calls.gaffa, 0);
+});
+
+test("without a store: paid work is refused on Vercel and works locally", () => {
+  const script = `
+    import("./tests/fakes").then(async ({ post, calls }) => {
+      delete process.env.KV_REST_API_URL; delete process.env.UPSTASH_REDIS_REST_URL;
+      const at = async (n, b) => { const x = await (await import("./app/api/" + n + "/route")).POST(post(b)); await x.text(); return x.status; };
+      console.log("RESULT", await at("analyze", { url: "https://shop.example" }), await at("tokens", { slug: "fahrschule-basel-ch" }), calls.gaffa + calls.llm);
+    });`;
+  const run = (env: Record<string, string>) => execFileSync(process.execPath, ["--import", "tsx", "-e", script], { env: { ...process.env, VERCEL: "", ...env }, encoding: "utf8" }).match(/RESULT (.*)/)?.[1];
+  assert.equal(run({ VERCEL: "1" }), "503 503 0");
+  assert.equal(run({}), "200 200 2");
 });
 
 test("when the store is down, paid work is refused", async () => {

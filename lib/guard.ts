@@ -2,7 +2,7 @@ import { z } from "zod";
 import { logEvent } from "./log";
 import { notify } from "./notify";
 import { mac, safeEqual } from "./sign";
-import { redis } from "./store";
+import { hasRedis, redis } from "./store";
 
 /* Request guards: body size and schema, foreign sites, the optional DEMO_KEY header, and the budgets for paid work.
    Every budget is counted before the work (INCR, then compare), so parallel requests can't slip past, and when the
@@ -78,6 +78,8 @@ export const siteKey = (host: string) => `site:${host.replace(/^www\./, "").toLo
 const ipFull = () => new GuardError("rate_limited", `You've used your ${IP_LIMIT} live glow-ups for today. The vote is always open.`, 429);
 const siteFull = () => new GuardError("site_limit", `This website already has ${SITE_LIMIT} glow-ups. Pick another site, or vote on the existing ones.`, 409);
 
+const paused = () => new GuardError("unavailable", "Live glow-ups are paused right now. Try again in a few minutes.", 503);
+
 /** Counts first, then compares. A store failure refuses the work. */
 async function count(key: string, max: number, ttl: number | null, refuse: () => GuardError) {
   let n: number;
@@ -85,24 +87,36 @@ async function count(key: string, max: number, ttl: number | null, refuse: () =>
     n = await redis<number>(["INCR", key]);
     if (n === 1 && ttl) await redis(["EXPIRE", key, ttl]);
   } catch {
-    throw new GuardError("unavailable", "Live glow-ups are paused right now. Try again in a few minutes.", 503);
+    throw paused();
   }
   if (n > max) throw refuse();
 }
 
+/** Everybody's budget for one day. Never refunded: failed runs cost money too. */
+const countForAll = (name: string, max: number) =>
+  count(`${name}:${day()}`, max, 2 * 86400, () => {
+    void notify("day_limit", `Today's limit for everybody is used up (${name}: ${max}). RUNS_PER_DAY raises it.`, "high");
+    return new GuardError("rate_limited", "Today's glow-ups are all used. The vote is always open.", 429);
+  });
+
+/** Attempts per redesign, failed ones included: each costs a capture or a model call. */
+const PAID = { capture: 4, llm: 8 };
 const KINDS = {
-  /** Attempts, failed ones included: each costs a capture or a model call. */
-  capture: () => IP_LIMIT * 4,
-  llm: () => IP_LIMIT * 8,
+  capture: () => IP_LIMIT * PAID.capture,
+  llm: () => IP_LIMIT * PAID.llm,
   publish: () => 10,
   vote: () => 400,
 };
 
 export async function budget(req: Request, kind: keyof typeof KINDS) {
+  const paid = kind === "capture" || kind === "llm";
+  // Without a store every server on Vercel would count for itself.
+  if (paid && process.env.VERCEL && !hasRedis()) throw paused();
   await count(`${kind}:${visitor(req)}`, KINDS[kind](), 2 * 86400, () => {
     logEvent("limit_reached", { kind });
-    return kind === "capture" || kind === "llm" ? ipFull() : new GuardError("rate_limited", "That's enough for today. Come back tomorrow.", 429);
+    return paid ? ipFull() : new GuardError("rate_limited", "That's enough for today. Come back tomorrow.", 429);
   });
+  if (paid) await countForAll(`all-${kind}`, DAY_LIMIT * PAID[kind]);
 }
 
 /** Stops one visitor from filling the tally of one pair. Generous, because a whole room can share one address. */
@@ -111,7 +125,7 @@ export async function voteBudget(req: Request, pair: string) {
   await count(`vote:${visitor(req)}:${pair}`, 20, 2 * 86400, () => new GuardError("rate_limited", "You've voted on this pair.", 429));
 }
 
-/** Takes one redesign from the visitor's, the site's and everybody's budget. Returns the refund for a failed run. */
+/** Takes one redesign from the visitor's, the site's and everybody's budget. Returns the refund for a run that failed before it cost anything. */
 export async function claimRun(req: Request, host: string | null): Promise<() => Promise<void>> {
   await budget(req, "llm");
   const taken: string[] = [];
@@ -129,11 +143,7 @@ export async function claimRun(req: Request, host: string | null): Promise<() =>
     await refund();
     throw e;
   }
-  // Not refunded: failed runs cost money too.
-  await count(`all:${day()}`, DAY_LIMIT, 2 * 86400, () => {
-    void notify("day_limit", `All ${DAY_LIMIT} redesigns for today are used. RUNS_PER_DAY raises the limit.`, "high");
-    return new GuardError("rate_limited", "Today's glow-ups are all used. The vote is always open.", 429);
-  }).catch(async (e) => {
+  await countForAll("all", DAY_LIMIT).catch(async (e) => {
     await refund();
     throw e;
   });
