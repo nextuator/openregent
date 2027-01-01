@@ -26,7 +26,7 @@
 "Agencies and freelancers pay per pitch. They send the owner a finished concept instead of a promise. Pitch with the result."
 
 **2:50 Close (10 s)**
-"glowup.openregent.ai. Try your favourite shop."
+"glowup-openregent.vercel.app. Try your favourite shop."
 
 ## Likely questions
 

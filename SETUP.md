@@ -29,7 +29,7 @@
 
 ## After the freeze (optional, a nod to the talk)
 
-7. Google Search Console: add the domain property, verify it with the TXT record in Cloudflare, and submit `https://glowup.openregent.ai/sitemap.xml`.
+7. Google Search Console: add the domain property, verify it with the TXT record in Cloudflare, and submit `https://glowup-openregent.vercel.app/sitemap.xml`.
 
 ## Demo laptop
 

@@ -2,7 +2,7 @@
 
 **Show any Basel business its better website.** Paste the address of an old shop, Beiz or bakery website. Glowup opens the real site in a cloud browser, measures its design from the actual CSS and DOM, sets a design direction, turns it into one set of design tokens, and generates a redesigned homepage, an Instagram post, a slide and a ready sales email, all from those same tokens.
 
-Live: https://glowup.openregent.ai · Built at the Vibe Code Fest Basel, 24 October 2026.
+Live: https://glowup-openregent.vercel.app · Built at the Vibe Code Fest Basel, 24 October 2026.
 
 ## How it works
 

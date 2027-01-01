@@ -53,7 +53,7 @@ The method comes from a talk at the event, and we reproduce it faithfully:
 
 `lib/config.ts` is the only place these values live:
 - `APP_NAME = "Glowup"`
-- `APP_URL = "https://glowup.openregent.ai"`
+- `APP_URL = "https://glowup-openregent.vercel.app"`
 
 Both are placeholders that may change, so never hard-code them anywhere else.
 
